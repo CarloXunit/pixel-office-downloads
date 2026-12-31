@@ -3,6 +3,7 @@ on: workflow_dispatch
 permissions: {}
 jobs:
   check:
+    name: Mac ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
@@ -36,10 +37,10 @@ jobs:
           chmod +x "$app/Contents/MacOS/PixelOffice" "$r/node"
           for f in "$r/node_modules/node-pty/prebuilds/darwin-$ARCH/"*; do
             chmod +x "$f"
-            lipo -verify_arch "$CPU" "$f"
+            lipo "$f" -verify_arch "$CPU"
             codesign --force -s - "$f"
           done
-          lipo -verify_arch "$CPU" "$r/node"
+          lipo "$r/node" -verify_arch "$CPU"
           codesign --force -s - "$app"
           codesign --verify --strict "$app"
           ln -s /Applications image/Applications
