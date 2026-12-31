@@ -40,8 +40,16 @@ jobs:
           ./node -e 'if(process.arch!==process.env.ARCH)throw Error();const p=require("./node_modules/node-pty/lib/index.js").spawn("/usr/bin/printf",["pty-ok"]);let s="";p.onData(x=>s+=x);setTimeout(()=>process.exit(s.includes("pty-ok")?0:1),2500)'
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
           open -n "$HOME/Applications/Pixel Office.app"
-          sleep 8
-          curl -fsS http://127.0.0.1:37641/status
+          for i in {1..45}; do
+            if curl -fs http://127.0.0.1:37641/status; then break; fi
+            sleep 1
+          done
+          if ! curl -fsS http://127.0.0.1:37641/status; then
+            ../MacOS/PixelOffice > "$RUNNER_TEMP/debug.log" 2>&1 &
+            sleep 10
+            cat "$RUNNER_TEMP/debug.log"
+            exit 1
+          fi
           cd "$RUNNER_TEMP/browser"
           node --input-type=module <<'JS'
           import {chromium} from 'playwright-core'
