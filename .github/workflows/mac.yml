@@ -80,7 +80,7 @@ jobs:
            await p.goto(url)
            }else{
            await p.locator('.install').click()
-           await wait(s=>s.runtime==='v0.11.1',60)
+           await wait(s=>s.runtime==='v0.11.1',25)
            await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.11.1',null,{timeout:30000}).catch(async e=>{console.log(await status(),await p.title());throw e})
            assert.equal((await status()).runtime,'v0.11.1')
            console.log('new engine running')
@@ -97,7 +97,14 @@ jobs:
           for mode in --success --rollback; do
             ( cd "$here"; exec ./node launcher.mjs --verify ) &
             pid=$!
-            node qa.mjs "$mode" || { find "$TMPDIR" -name 'slot-*' -type d -exec ls -l {} \; ; exit 1; }
+            node qa.mjs "$mode" || { slot=$(find "$TMPDIR" -type d -name 'slot-*' | head -1)
+            cd "$slot"
+            file node
+            codesign -vvv --verify node || true
+            ./node -v || true
+            ./node -e 'require("./node_modules/node-pty/lib/index.js")' || true
+            ./node --input-type=module -e 'import {fork} from "node:child_process";const c=fork("./launcher.mjs",["--engine",process.cwd(),"v0.11.1","trial","silent","","verify"],{execArgv:[]});setTimeout(()=>c.kill(),5000)' || true
+             exit 1; }
             kill "$pid"
             wait "$pid" || true
             sleep 3
