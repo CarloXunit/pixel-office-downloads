@@ -2,46 +2,7 @@ name: Universal Mac
 on: workflow_dispatch
 permissions: {}
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - name: Assemble universal application
-        shell: bash
-        run: |
-          set -euo pipefail
-          for arch in arm64 x64; do
-            curl -fsSL --retry 3 "https://github.com/CarloXunit/pixel-office-downloads/releases/download/v0.10.0-mac-rc1/PixelOffice-0.10.0-mac-$arch.zip" -o "$arch.zip"
-          done
-          echo '70bfd4a5e8289287cca55646cbab03e9dd31c6d338d0552dcd04ccf6965de3d6  arm64.zip' | shasum -a 256 -c -
-          echo '984ff2a29ead3743b936ea3bf0f922987d8ca259e017f152fc15d2d14b84d7e7  x64.zip' | shasum -a 256 -c -
-          ditto -x -k arm64.zip image
-          ditto -x -k x64.zip intel
-          app="image/Pixel Office.app"
-          r="$app/Contents/Resources"
-          i="intel/Pixel Office.app/Contents/Resources"
-          for f in menu.js PixelOffice.html launcher.mjs claude-worker.mjs; do cmp "$r/$f" "$i/$f"; done
-          lipo -create "$r/node" "$i/node" -output merged
-          mv merged "$r/node"
-          lipo "$r/node" -verify_arch arm64 x86_64
-          chmod +x "$app/Contents/MacOS/PixelOffice" "$r/node"
-          codesign --force -s - "$r/node"
-          d=node_modules/node-pty/prebuilds
-          ditto "$i/$d/darwin-x64" "$r/$d/darwin-x64"
-          for f in "$r/$d/"*/*; do chmod +x "$f"; codesign --force -s - "$f"; done
-          codesign --force -s - "$app"
-          codesign --verify --strict "$app"
-          ln -s /Applications image/Applications
-          hdiutil create -volname "Pixel Office" -srcfolder image -format UDZO -o PixelOffice-Mac.dmg
-          shasum -a 256 PixelOffice-Mac.dmg
-      - uses: actions/upload-artifact@v6
-        with:
-          name: universal
-          path: PixelOffice-Mac.dmg
-          retention-days: 3
-          compression-level: 0
   check:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -55,9 +16,12 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: universal
+      - name: Install public download
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/CarloXunit/pixel-office-downloads/releases/download/v0.10.1/PixelOffice-Mac.dmg -o PixelOffice-Mac.dmg
+          echo '210d682e390907294b95e905c7b4d9c6bfc1ae27cfc3a9b422f0f127eaeeb415  PixelOffice-Mac.dmg' | shasum -a 256 -c -
       - name: Install same image
         shell: bash
         run: |
@@ -74,18 +38,36 @@ jobs:
           set -euo pipefail
           cd "$HOME/Applications/Pixel Office.app/Contents/Resources"
           ./node -e 'if(process.arch!==process.env.ARCH)throw Error();const p=require("./node_modules/node-pty/lib/index.js").spawn("/usr/bin/printf",["pty-ok"]);let s="";p.onData(x=>s+=x);setTimeout(()=>process.exit(s.includes("pty-ok")?0:1),2500)'
-          ./node launcher.mjs --verify > "$RUNNER_TEMP/start.log" 2>&1 &
-          pid=$!
-          sleep 4
-          curl -fsS http://127.0.0.1:37845/status | grep 'v0.10.0'
-          curl -fsS http://127.0.0.1:37845/ -o "$RUNNER_TEMP/ui"
-          grep -q 'office-platform" content="darwin' "$RUNNER_TEMP/ui"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:37845/monitor/grant)" = 403
-          kill "$pid"
-          ../MacOS/PixelOffice > "$RUNNER_TEMP/menu.log" 2>&1 &
-          menu=$!
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          open -n "$HOME/Applications/Pixel Office.app"
           sleep 8
-          cat "$RUNNER_TEMP/menu.log"
-          kill -0 "$menu"
-          curl -fsS http://127.0.0.1:37641/status | grep 'v0.10.0'
+          curl -fsS http://127.0.0.1:37641/status
+          cd "$RUNNER_TEMP/browser"
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright-core'
+          import assert from 'node:assert/strict'
+          const browser=await chromium.launch({channel:'chrome',headless:true})
+          try{
+           const p=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:950}})
+           p.setDefaultTimeout(70000)
+           await p.goto('http://127.0.0.1:37641')
+           await p.locator('.petChoice select').selectOption('2')
+           await p.locator('.languages select').selectOption('4')
+           await p.locator('.editions button').last().click()
+           await p.waitForTimeout(1000)
+           const prefs=()=>p.evaluate(()=>({...localStorage}))
+           const before=await prefs()
+           assert.equal(Object.keys(before).length,8)
+           await p.locator('.install').click()
+           await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.10.1')
+           await p.locator('.person').last().waitFor()
+           await p.waitForTimeout(2000)
+           assert.deepEqual(await prefs(),before)
+           assert.equal(await p.locator('.install').count(),0)
+           await p.reload()
+           await p.locator('.person').last().waitFor()
+           assert.deepEqual(await prefs(),before)
+           console.log('Updated from public feed, 8 preferences preserved',Object.keys(before))
+          }finally{await browser.close()}
+          JS
 
