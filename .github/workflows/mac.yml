@@ -61,7 +61,7 @@ jobs:
           try{
            const p=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:960}})
            p.setDefaultTimeout(220000)
-           await p.goto(url)
+           p.on('response',r=>{if(r.url().includes('/apply/'))console.log('apply',r.status())});p.on('pageerror',e=>console.log(e.message));await p.goto(url)
            await p.locator('.petChoice select').selectOption('2')
            await p.locator('.languages select').selectOption('4')
            await p.locator('.editions button').last().click()
@@ -80,7 +80,8 @@ jobs:
            await p.goto(url)
            }else{
            await p.locator('.install').click()
-           await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.11.1')
+           await wait(s=>s.runtime==='v0.11.1',60)
+           await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.11.1',null,{timeout:30000}).catch(async e=>{console.log(await status(),await p.title());throw e})
            assert.equal((await status()).runtime,'v0.11.1')
            console.log('new engine running')
            }
@@ -96,7 +97,7 @@ jobs:
           for mode in --success --rollback; do
             ( cd "$here"; exec ./node launcher.mjs --verify ) &
             pid=$!
-            node qa.mjs "$mode"
+            node qa.mjs "$mode" || { find "$TMPDIR" -name 'slot-*' -type d -exec ls -l {} \; ; exit 1; }
             kill "$pid"
             wait "$pid" || true
             sleep 3
