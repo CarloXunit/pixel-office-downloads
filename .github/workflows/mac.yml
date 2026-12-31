@@ -2,46 +2,7 @@ name: Universal Mac
 on: workflow_dispatch
 permissions: {}
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - name: Assemble universal application
-        shell: bash
-        run: |
-          set -euo pipefail
-          for arch in arm64 x64; do
-            curl -fsSL --retry 3 "https://github.com/CarloXunit/pixel-office-downloads/releases/download/v0.11.0-mac-rc1/PixelOffice-0.11.0-mac-$arch.zip" -o "$arch.zip"
-          done
-          echo '307fd259ce7a8276b85bb7eb9f8b45627efdc5651649e12d65f43746e3ccec2d  arm64.zip' | shasum -a 256 -c -
-          echo 'dbe5b6d7e4a4200823e5cd73214e5c39860d104ba21501c88800c7e6add6dd94  x64.zip' | shasum -a 256 -c -
-          ditto -x -k arm64.zip image
-          ditto -x -k x64.zip intel
-          app="image/Pixel Office.app"
-          r="$app/Contents/Resources"
-          i="intel/Pixel Office.app/Contents/Resources"
-          for f in menu.js PixelOffice.html launcher.mjs claude-worker.mjs; do cmp "$r/$f" "$i/$f"; done
-          lipo -create "$r/node" "$i/node" -output merged
-          mv merged "$r/node"
-          lipo "$r/node" -verify_arch arm64 x86_64
-          chmod +x "$app/Contents/MacOS/PixelOffice" "$r/node"
-          codesign --force -s - "$r/node"
-          d=node_modules/node-pty/prebuilds
-          ditto "$i/$d/darwin-x64" "$r/$d/darwin-x64"
-          for f in "$r/$d/"*/*; do chmod +x "$f"; codesign --force -s - "$f"; done
-          codesign --force -s - "$app"
-          codesign --verify --strict "$app"
-          ln -s /Applications image/Applications
-          hdiutil create -volname "Pixel Office" -srcfolder image -format UDZO -o PixelOffice-Mac.dmg
-          shasum -a 256 PixelOffice-Mac.dmg
-      - uses: actions/upload-artifact@v6
-        with:
-          name: universal
-          path: PixelOffice-Mac.dmg
-          retention-days: 3
-          compression-level: 0
   check:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -55,9 +16,12 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: universal
+      - name: Install public download
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/CarloXunit/pixel-office-downloads/releases/download/v0.11.1/PixelOffice-Mac.dmg -o PixelOffice-Mac.dmg
+          echo '76b834703a818156395c2474c71ecc6679da83af134e9cb9abc97654edf760a6  PixelOffice-Mac.dmg' | shasum -a 256 -c -
       - name: Install same image
         shell: bash
         run: |
@@ -74,18 +38,66 @@ jobs:
           set -euo pipefail
           cd "$HOME/Applications/Pixel Office.app/Contents/Resources"
           ./node -e 'if(process.arch!==process.env.ARCH)throw Error();const p=require("./node_modules/node-pty/lib/index.js").spawn("/usr/bin/printf",["pty-ok"]);let s="";p.onData(x=>s+=x);setTimeout(()=>process.exit(s.includes("pty-ok")?0:1),2500)'
-          ./node launcher.mjs --verify > "$RUNNER_TEMP/start.log" 2>&1 &
-          pid=$!
-          sleep 8
-          curl -fsS http://127.0.0.1:37845/status | grep 'v0.11.0'
-          curl -fsS http://127.0.0.1:37845/ -o "$RUNNER_TEMP/ui"
-          grep -q 'office-platform" content="darwin' "$RUNNER_TEMP/ui"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:37845/monitor/grant)" = 403
-          kill "$pid"
-          ../MacOS/PixelOffice > "$RUNNER_TEMP/menu.log" 2>&1 &
-          menu=$!
-          sleep 15
-          cat "$RUNNER_TEMP/menu.log"
-          kill -0 "$menu"
-          curl -fsS http://127.0.0.1:37641/status | grep 'v0.11.0'
-
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          here=$PWD
+          cd "$RUNNER_TEMP/browser"
+          cat > qa.mjs <<'JS'
+          import {chromium} from 'playwright-core'
+          import assert from 'node:assert/strict'
+          const mac=process.platform==='darwin'
+          const url='http://127.0.0.1:37845'
+          const status=async()=>{try{return await(await fetch(url+'/status')).json()}catch{return {}}}
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+          async function wait(predicate,seconds){
+           for(let i=0;i<seconds;i++){
+           const s=await status()
+           if(predicate(s))return s
+           await sleep(1000)
+           }
+           throw Error(JSON.stringify(await status()))
+          }
+          await wait(s=>s.latest==='v0.11.1',85)
+          const browser=await chromium.launch({channel:mac?'chrome':'msedge',headless:true})
+          try{
+           const p=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:960}})
+           p.setDefaultTimeout(220000)
+           await p.goto(url)
+           await p.locator('.petChoice select').selectOption('2')
+           await p.locator('.languages select').selectOption('4')
+           await p.locator('.editions button').last().click()
+           await sleep(800)
+           const prefs=()=>p.evaluate(()=>({...localStorage}))
+           const before=await prefs()
+           assert.equal(Object.keys(before).length,8)
+           assert.equal((await status()).current,'v0.11.0')
+           if(process.argv.includes('--rollback')){
+           const r=await p.evaluate(async()=>{const t=document.querySelector('meta[name=office-session]').content;return (await fetch('/apply/v0.11.1',{method:'POST',headers:{'X-Office':t}})).json()})
+           assert.equal(r.restarting,true)
+           await p.goto('about:blank')
+           await wait(s=>s.runtime==='v0.11.1',70)
+           const reverted=await wait(s=>s.failed==='v0.11.1'&&s.current==='v0.11.0',110)
+           console.log('unconfirmed update rolled back',reverted)
+           await p.goto(url)
+           }else{
+           await p.locator('.install').click()
+           await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.11.1')
+           assert.equal((await status()).runtime,'v0.11.1')
+           console.log('new engine running')
+           }
+           await p.locator('.person').last().waitFor()
+           await sleep(2400)
+           assert.deepEqual(await prefs(),before)
+           await p.reload()
+           await p.locator('.person').last().waitFor()
+           assert.deepEqual(await prefs(),before)
+           console.log('8 settings preserved')
+          }finally{await browser.close()}
+          JS
+          for mode in --success --rollback; do
+            ( cd "$here"; exec ./node launcher.mjs --verify ) &
+            pid=$!
+            node qa.mjs "$mode"
+            kill "$pid"
+            wait "$pid" || true
+            sleep 3
+          done
