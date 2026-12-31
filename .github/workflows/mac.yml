@@ -1,6 +1,7 @@
 name: Mac package checks
 on: workflow_dispatch
-permissions: {}
+permissions:
+  actions: read
 jobs:
   check:
     name: Mac ${{ matrix.arch }}
@@ -22,29 +23,17 @@ jobs:
       ARCH: ${{ matrix.arch }}
       CPU: ${{ matrix.cpu }}
     steps:
+      - uses: actions/download-artifact@v7
+        with:
+          run-id: 52946590734
+          name: dmg-${{ matrix.arch }}
+          github-token: ${{ github.token }}
       - name: Verify and mount
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = "$CPU"
-          curl -fsSL --retry 3 "https://github.com/CarloXunit/pixel-office-downloads/releases/download/v0.10.0-mac-rc1/PixelOffice-0.10.0-mac-$ARCH.zip" -o input.zip
-          echo "${{ matrix.sha }}  input.zip" | shasum -a 256 -c -
-          mkdir image
-          ditto -x -k input.zip image
-          app="image/Pixel Office.app"
-          plutil -lint "$app/Contents/Info.plist"
-          r="$app/Contents/Resources"
-          chmod +x "$app/Contents/MacOS/PixelOffice" "$r/node"
-          for f in "$r/node_modules/node-pty/prebuilds/darwin-$ARCH/"*; do
-            chmod +x "$f"
-            lipo "$f" -verify_arch "$CPU"
-            codesign --force -s - "$f"
-          done
-          lipo "$r/node" -verify_arch "$CPU"
-          codesign --force -s - "$app"
-          codesign --verify --strict "$app"
-          ln -s /Applications image/Applications
-          hdiutil create -volname "Pixel Office" -srcfolder image -format UDZO -o "PixelOffice-$ARCH.dmg"
+          shasum -a 256 PixelOffice-*.dmg
           hdiutil verify "PixelOffice-$ARCH.dmg"
           hdiutil attach "PixelOffice-$ARCH.dmg" -mountpoint "$RUNNER_TEMP/mount" -nobrowse
           mkdir -p "$HOME/Applications"
@@ -56,24 +45,41 @@ jobs:
           set -euo pipefail
           cd "$HOME/Applications/Pixel Office.app/Contents/Resources"
           ./node -e 'if(process.arch!==process.env.ARCH)throw Error();const p=require("./node_modules/node-pty/lib/index.js").spawn("/usr/bin/printf",["pty-ok"]);let s="";p.onData(x=>s+=x);setTimeout(()=>process.exit(s.includes("pty-ok")?0:1),2500)'
-          ./node launcher.mjs --verify > "$RUNNER_TEMP/start.log" 2>&1 &
-          pid=$!
-          sleep 4
-          curl -fsS http://127.0.0.1:37845/status | grep 'v0.10.0'
-          curl -fsS http://127.0.0.1:37845/ -o "$RUNNER_TEMP/ui"
-          grep -q 'office-platform" content="darwin' "$RUNNER_TEMP/ui"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:37845/monitor/grant)" = 403
-          kill "$pid"
-          ../MacOS/PixelOffice > "$RUNNER_TEMP/menu.log" 2>&1 &
-          menu=$!
-          sleep 8
-          cat "$RUNNER_TEMP/menu.log"
-          kill -0 "$menu"
+          ./node --input-type=module <<'JS'
+          import {office} from './launcher.mjs'
+          import fs from 'node:fs'
+          import assert from 'node:assert/strict'
+          import {createHash} from 'node:crypto'
+          const base='PixelOffice.html',dir=fs.mkdtempSync(process.env.RUNNER_TEMP+'/test-')
+          const page=fs.readFileSync(base)
+          const tag='v0.10.1'
+          const buf=Buffer.from(page.toString().replace('office-build" content="v0.10.0','office-build" content="'+tag))
+          const asset={id:1,state:'uploaded',size:buf.length,digest:'sha256:'+createHash('sha256').update(buf).digest('hex'),name:base}
+          const fetchAsset=async key=>key==='latest'?Buffer.from(JSON.stringify({tag_name:tag,assets:[asset]})):buf
+          const app=office({base,dir,port:37919,fetchAsset,grace:2000})
+          await new Promise(r=>app.start().once('listening',r))
+          await app.check()
+          const html=await(await fetch(app.url)).text()
+          const token=html.match(/office-session" content="(.*?)"/)[1]
+          const post=route=>fetch(app.url+'/'+route,{method:'POST',headers:{origin:app.url,'X-Office':token}})
+          assert.equal((await (await post('monitor')).json()).granted,false)
+          assert.equal(app.snapshot().latest,tag)
+          assert.equal((await post('apply/'+tag)).status,200)
+          assert.equal(app.snapshot().current,tag)
+          const rollback=office({base,dir,fetchAsset})
+          assert.equal(rollback.snapshot().current,'v0.10.0')
+          console.log('no grant by default; apply and crash recovery passed')
+          app.server.close()
+          const second=office({base,dir:dir+'/new',port:37920,fetchAsset,grace:30000})
+          await new Promise(r=>second.start().once('listening',r))
+          await second.check()
+          const key=(await (await fetch(second.url)).text()).match(/office-session" content="(.*?)"/)[1]
+          for(const route of ['apply/','ready/'])assert.equal((await fetch(second.url+'/'+route+tag,{method:'POST',headers:{origin:second.url,'X-Office':key}})).status,200)
+          assert.equal(office({base,dir:dir+'/new',fetchAsset}).snapshot().current,tag)
+          second.server.close()
+          console.log('confirmed update persisted after restart')
+          JS
+          open -n "$HOME/Applications/Pixel Office.app"
+          sleep 10
           curl -fsS http://127.0.0.1:37641/status | grep 'v0.10.0'
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dmg-${{ matrix.arch }}
-          path: PixelOffice-*.dmg
-          retention-days: 2
-          compression-level: 0
 
