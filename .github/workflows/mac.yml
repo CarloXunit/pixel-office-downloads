@@ -20,13 +20,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.12.0 -R "$GITHUB_REPOSITORY" -p runtime.json -p runtime-darwin-${{ matrix.arch }}.gz
+          gh release download v0.12.1 -R "$GITHUB_REPOSITORY" -p runtime.json -p runtime-darwin-${{ matrix.arch }}.gz
       - name: Exercise both upgrade paths and rollback
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 https://github.com/CarloXunit/pixel-office-downloads/releases/download/v0.11.1/PixelOffice-Mac.dmg -o old.dmg
-          echo '76b834703a818156395c2474c71ecc6679da83af134e9cb9abc97654edf760a6  old.dmg' | shasum -a 256 -c -
+          curl -fsSL --retry 3 https://github.com/CarloXunit/pixel-office-downloads/releases/download/v0.12.0/PixelOffice-Mac.dmg -o old.dmg
+          echo 'c79c075e4732c94932ee715d77a94dfb9c2328009d2b69118b9f5ee2322fabd6  old.dmg' | shasum -a 256 -c -
           hdiutil attach old.dmg -mountpoint "$RUNNER_TEMP/mount" -nobrowse
           mkdir -p "$HOME/Applications"
           ditto "$RUNNER_TEMP/mount/Pixel Office.app" "$HOME/Applications/Pixel Office.app"
@@ -66,8 +66,7 @@ jobs:
            }
            throw Error(JSON.stringify(await status()))
           }
-          const prior=process.argv.includes('--prior')||process.argv.includes('--rollback')
-          await wait(s=>s.latest===(prior?'v0.11.1':'v0.12.0'),120)
+          await wait(s=>s.latest==='v0.12.1',100)
           const browser=await chromium.launch({channel:mac?'chrome':'msedge',headless:true})
           try{
            const p=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:960}})
@@ -80,28 +79,20 @@ jobs:
            const prefs=()=>p.evaluate(()=>({...localStorage}))
            const before=await prefs()
            assert.equal(Object.keys(before).length,8)
-           assert.equal((await status()).current,'v0.11.0')
-           if(prior){
-           await p.locator('.install').click()
-           await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.11.1')
-           await wait(s=>s.runtime==='v0.11.1'&&s.latest==='v0.12.0',80)
-           await sleep(3500)
-           assert.deepEqual(await prefs(),before)
-           console.log('0.11.1 ready')
-           }
+           assert.equal((await status()).current,'v0.12.0')
            if(process.argv.includes('--rollback')){
-           const r=await p.evaluate(async()=>{const t=document.querySelector('meta[name=office-session]').content;return (await fetch('/apply/v0.12.0',{method:'POST',headers:{'X-Office':t}})).json()})
+           const r=await p.evaluate(async()=>{const t=document.querySelector('meta[name=office-session]').content;return (await fetch('/apply/v0.12.1',{method:'POST',headers:{'X-Office':t}})).json()})
            assert.equal(r.restarting,true)
            await p.goto('about:blank')
-           await wait(s=>s.runtime==='v0.12.0',70)
-           const reverted=await wait(s=>s.failed==='v0.12.0'&&s.current==='v0.11.1',110)
+           await wait(s=>s.runtime==='v0.12.1',70)
+           const reverted=await wait(s=>s.failed==='v0.12.1'&&s.current==='v0.12.0',110)
            console.log('unconfirmed update rolled back',reverted)
            await p.goto(url)
            }else{
            await p.locator('.install').click()
-           await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.12.0')
-           assert.equal((await status()).runtime,'v0.12.0')
-           console.log('0.12.0 running')
+           await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.12.1')
+           assert.equal((await status()).runtime,'v0.12.1')
+           console.log('0.12.1 running')
            assert.equal(await p.evaluate(async()=>{const t=document.querySelector('meta[name=office-session]').content;return (await (await fetch('/monitor',{method:'POST',headers:{'X-Office':t}})).json()).granted}),false)
            }
            await p.locator('.person').last().waitFor()
@@ -115,12 +106,36 @@ jobs:
            await p.locator('.sources:not(.editions) button').last().click()
            await p.locator('.provider').first().waitFor({timeout:7000})
            assert.equal(await p.locator('.provider[aria-pressed="false"]').count(),mac?3:4)
+           const sample=[{name:'Group A',models:['Example One','Example Two'],hours:100,week:0},{name:'Group B',models:['Example Three'],hours:100,week:86.822635}]
+           let enabled=false
+           await p.route('**/monitor**',r=>{
+           const path=new URL(r.request().url()).pathname
+           if(path==='/monitor/grant/antigravity')enabled=true
+           if(path==='/monitor/revoke/antigravity')enabled=false
+           const apps=enabled?[{id:'antigravity',name:'Antigravity',activity:'open',open:true,quota:{hours:100,week:0,at:Date.now(),groups:sample}}]:[]
+           return r.fulfill({json:{granted:enabled,sampledAt:new Date().toISOString(),apps}})
+           })
+           const ag=p.locator('.provider').filter({hasText:'Antigravity'})
+           await ag.click({timeout:8000})
+           const rows=p.locator('.person .model-group')
+           await rows.last().waitFor({timeout:8000})
+           assert.equal(await rows.count(),2)
+           assert.equal(await rows.first().getAttribute('data-available'),'false')
+           assert.equal(await rows.last().getAttribute('data-available'),'true')
+           assert.match(await rows.last().innerText(),/86.8%/)
+           assert.match(await rows.first().innerText(),/Example Two/)
+           await rows.first().click()
+           await p.locator('dialog .model-group').last().waitFor({timeout:5000})
+           await p.keyboard.press('Escape')
+           await ag.click({timeout:8000})
+           await rows.first().waitFor({state:'detached',timeout:6000})
+           console.log('model groups and disconnect OK')
            }
           }finally{await browser.close()}
           JS
           export STAGE12="$PWD"
-          for mode in --success --prior --rollback; do
-            export TEST_PRIOR=yes
+          for mode in --success --rollback; do
+            export TEST_PRIOR=no
             if [[ "$mode" == --success ]]; then export TEST_PRIOR=no; fi
             ( cd "$here"; export NODE_OPTIONS="--import=$STAGE12/stage.mjs"; exec ./node launcher.mjs --verify ) &
             pid=$!
@@ -129,3 +144,53 @@ jobs:
             wait "$pid" || true
             sleep 4
           done
+      - name: Assemble updated universal installer
+        if: matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir image
+          app="image/Pixel Office.app"
+          ditto "$HOME/Applications/Pixel Office.app" "$app"
+          node <<'JS'
+          const fs=require('fs'),data=JSON.parse(require('zlib').gunzipSync(fs.readFileSync('runtime-darwin-arm64.gz')))
+          for(const name of ['launcher.mjs','claude-worker.mjs','PixelOffice.html'])fs.writeFileSync('image/Pixel Office.app/Contents/Resources/'+name,Buffer.from(data[name],'base64'))
+          JS
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            plutil -replace "$key" -string 0.12.1 "$app/Contents/Info.plist"
+          done
+          lipo "$app/Contents/Resources/node" -verify_arch arm64 x86_64
+          codesign --force -s - "$app"
+          codesign --verify --strict "$app"
+          hdiutil create -volname "Pixel Office" -srcfolder image -format UDZO -o PixelOffice-Mac.dmg
+          shasum -a 256 PixelOffice-Mac.dmg
+      - uses: actions/upload-artifact@v6
+        if: matrix.arch == 'arm64'
+        with:
+          name: universal
+          path: PixelOffice-Mac.dmg
+          retention-days: 2
+          compression-level: 0
+  install:
+    needs: check
+    strategy:
+      matrix:
+        os: [macos-15,macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: universal
+      - shell: bash
+        run: |
+          set -euo pipefail
+          hdiutil attach PixelOffice-Mac.dmg -nobrowse
+          "/Volumes/Pixel Office/Pixel Office.app/Contents/MacOS/PixelOffice" --verify-copy
+          hdiutil detach "/Volumes/Pixel Office"
+          cd "$HOME/Applications/Pixel Office.app/Contents/Resources"
+          codesign --verify --strict ../..
+          ./node launcher.mjs --verify &
+          pid=$!
+          sleep 8
+          curl -fsS http://127.0.0.1:37845/status | grep v0.12.1
+          kill "$pid"
