@@ -20,13 +20,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.12.1 -R "$GITHUB_REPOSITORY" -p runtime.json -p runtime-darwin-${{ matrix.arch }}.gz
+          gh release download v0.12.2 -R "$GITHUB_REPOSITORY" -p runtime.json -p runtime-darwin-${{ matrix.arch }}.gz
       - name: Exercise both upgrade paths and rollback
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 https://github.com/CarloXunit/pixel-office-downloads/releases/download/v0.12.0/PixelOffice-Mac.dmg -o old.dmg
-          echo 'c79c075e4732c94932ee715d77a94dfb9c2328009d2b69118b9f5ee2322fabd6  old.dmg' | shasum -a 256 -c -
+          curl -fsSL --retry 3 https://github.com/CarloXunit/pixel-office-downloads/releases/download/v0.12.1/PixelOffice-Mac.dmg -o old.dmg
+          echo 'd644f752d14ef57f3369ca74957d11c12ae283d91b96466664079309f25c3a4e  old.dmg' | shasum -a 256 -c -
           hdiutil attach old.dmg -mountpoint "$RUNNER_TEMP/mount" -nobrowse
           mkdir -p "$HOME/Applications"
           ditto "$RUNNER_TEMP/mount/Pixel Office.app" "$HOME/Applications/Pixel Office.app"
@@ -66,7 +66,7 @@ jobs:
            }
            throw Error(JSON.stringify(await status()))
           }
-          await wait(s=>s.latest==='v0.12.1',100)
+          await wait(s=>s.latest==='v0.12.2',100)
           const browser=await chromium.launch({channel:mac?'chrome':'msedge',headless:true})
           try{
            const p=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:960}})
@@ -79,20 +79,20 @@ jobs:
            const prefs=()=>p.evaluate(()=>({...localStorage}))
            const before=await prefs()
            assert.equal(Object.keys(before).length,8)
-           assert.equal((await status()).current,'v0.12.0')
+           assert.equal((await status()).current,'v0.12.1')
            if(process.argv.includes('--rollback')){
-           const r=await p.evaluate(async()=>{const t=document.querySelector('meta[name=office-session]').content;return (await fetch('/apply/v0.12.1',{method:'POST',headers:{'X-Office':t}})).json()})
+           const r=await p.evaluate(async()=>{const t=document.querySelector('meta[name=office-session]').content;return (await fetch('/apply/v0.12.2',{method:'POST',headers:{'X-Office':t}})).json()})
            assert.equal(r.restarting,true)
            await p.goto('about:blank')
-           await wait(s=>s.runtime==='v0.12.1',70)
-           const reverted=await wait(s=>s.failed==='v0.12.1'&&s.current==='v0.12.0',110)
+           await wait(s=>s.runtime==='v0.12.2',70)
+           const reverted=await wait(s=>s.failed==='v0.12.2'&&s.current==='v0.12.1',110)
            console.log('unconfirmed update rolled back',reverted)
            await p.goto(url)
            }else{
            await p.locator('.install').click()
-           await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.12.1')
-           assert.equal((await status()).runtime,'v0.12.1')
-           console.log('0.12.1 running')
+           await p.waitForFunction(()=>document.querySelector('meta[name=office-build]')?.content==='v0.12.2')
+           assert.equal((await status()).runtime,'v0.12.2')
+           console.log('0.12.2 running')
            assert.equal(await p.evaluate(async()=>{const t=document.querySelector('meta[name=office-session]').content;return (await (await fetch('/monitor',{method:'POST',headers:{'X-Office':t}})).json()).granted}),false)
            }
            await p.locator('.person').last().waitFor()
@@ -157,7 +157,7 @@ jobs:
           for(const name of ['launcher.mjs','claude-worker.mjs','PixelOffice.html'])fs.writeFileSync('image/Pixel Office.app/Contents/Resources/'+name,Buffer.from(data[name],'base64'))
           JS
           for key in CFBundleShortVersionString CFBundleVersion; do
-            plutil -replace "$key" -string 0.12.1 "$app/Contents/Info.plist"
+            plutil -replace "$key" -string 0.12.2 "$app/Contents/Info.plist"
           done
           lipo "$app/Contents/Resources/node" -verify_arch arm64 x86_64
           codesign --force -s - "$app"
@@ -169,7 +169,7 @@ jobs:
         with:
           name: universal
           path: PixelOffice-Mac.dmg
-          retention-days: 2
+          retention-days: 1
           compression-level: 0
   install:
     needs: check
@@ -192,5 +192,5 @@ jobs:
           ./node launcher.mjs --verify &
           pid=$!
           sleep 8
-          curl -fsS http://127.0.0.1:37845/status | grep v0.12.1
+          curl -fsS http://127.0.0.1:37845/status | grep v0.12.2
           kill "$pid"
